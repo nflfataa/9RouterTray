@@ -1,10 +1,12 @@
 """9Router daily token bar + request log in the Windows tray. Local SQLite only, no network."""
 
+import ctypes
 import datetime as dt
 import os
 import sqlite3
 import sys
 import threading
+import winreg
 from contextlib import closing
 from pathlib import Path
 
@@ -15,6 +17,8 @@ DB = Path(os.environ["APPDATA"]) / "9router" / "db" / "data.sqlite"
 LOG_DIR = Path(__file__).resolve().parent / "logs"
 INTERVAL = int(os.environ.get("ROUTER_TRAY_INTERVAL", "60"))
 GOAL = max(0, int(os.environ.get("ROUTER_TRAY_TOKEN_GOAL", "5000000")))
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = "9RouterUsageTray"
 
 state = {"req": None, "tokens": None, "logs": [], "updated": None, "error": None}
 wake = threading.Event()
@@ -139,6 +143,7 @@ def build_menu():
         pystray.MenuItem("Buka log lengkap", open_log),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Refresh sekarang", lambda: wake.set(), default=True),
+        pystray.MenuItem("Mulai saat login", lambda: toggle_startup(), checked=lambda i: startup_enabled()),
         pystray.MenuItem("Keluar", lambda: icon.stop()),
     )
 
@@ -166,8 +171,29 @@ def worker():
         wake.clear()
 
 
+def startup_enabled():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            winreg.QueryValueEx(k, RUN_NAME)
+        return True
+    except OSError:
+        return False
+
+
+def toggle_startup():
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        if startup_enabled():
+            winreg.DeleteValue(k, RUN_NAME)
+        else:
+            py = Path(sys.executable).with_name("pythonw.exe")
+            winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, f'"{py}" "{Path(__file__).resolve()}"')
+
+
 def main():
     global icon
+    if ctypes.windll.kernel32.CreateMutexW(None, False, "9RouterUsageTrayMutex") and \
+            ctypes.windll.kernel32.GetLastError() == 183:
+        return
     icon = pystray.Icon("9router-usage", make_icon(0), "9Router: memuat…", build_menu())
     threading.Thread(target=worker, daemon=True).start()
     icon.run()
